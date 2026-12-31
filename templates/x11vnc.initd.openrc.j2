@@ -1,0 +1,24 @@
+#!/sbin/openrc-run
+# x11vnc OpenRC unit (modern port; the legacy role shipped only
+# upstart/systemd wiring). supervise-daemon keeps x11vnc alive and
+# respawns it on crash — mirrors the systemd unit's service semantics.
+# x11vnc attaches to an EXISTING X display: DISPLAY/XAUTHORITY are
+# exported here exactly like the systemd unit's Environment= lines.
+
+name="x11vnc"
+description="VNC server attached to the X display :{{ vnc_display_no }}"
+supervisor=supervise-daemon
+command="/usr/bin/x11vnc"
+command_args="{{ vnc_params }}"
+output_log="/var/log/x11vnc.log"
+error_log="/var/log/x11vnc.error.log"
+
+depend() {
+    need localmount
+    after bootmisc
+}
+
+start_pre() {
+    export DISPLAY=:{{ vnc_display_no }}
+    export XAUTHORITY={{ vnc_xauthority }}
+}

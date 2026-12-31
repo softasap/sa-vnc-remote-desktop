@@ -1,48 +1,108 @@
 ---
-  - include: use/__detect_init_system.yml
-    when: upstart_system is not defined
+# Legacy tasks_x11vnc.yml, upgraded: apt-only install became family-portable
+# package maps (ubuntu/debian apt, rocky9 EPEL dnf, alpine community apk),
+# the password command is no_log-ed (§2i honesty fix — the legacy task
+# printed the password into every run log), the rfbauth file gets a 0600
+# lockdown, the .Xauthority wiring is unchanged, and the init flavors are
+# systemd (kept) + OpenRC (added for alpine) — upstart is a documented drop.
+- name: X11VNC | Align apk repos with the installed alpine release
+  # the generic/alpine319 box is 3.18-based while claiming 3.19: it pins
+  # stale v3.18 mirror URLs. Align with the INSTALLED release before
+  # installing — no-op on honest boxes (sa-solr / sa-uwsgi lesson).
+  ansible.builtin.replace:
+    path: /etc/apk/repositories
+    regexp: '/alpine/v([0-9.]+)/'
+    replace: '/alpine/v{{ ansible_distribution_version.split(".")[0:2] | join(".") }}/'
+  register: x11vnc_apk_repos
+  when: ansible_os_family == 'Alpine'
+  become: true
+  tags:
+    - x11vnc
 
-  - name: X11VNC | install
-    apt: pkg="x11vnc" state="present"
-    retries: 3
-    register: result
-    until: not result.failed
-    become: yes
-    tags:
-      - x11vnc
+- name: X11VNC | Refresh apk index after repo alignment
+  community.general.apk:
+    update_cache: true
+  when:
+    - ansible_os_family == 'Alpine'
+    - x11vnc_apk_repos.changed
+  become: true
+  tags:
+    - x11vnc
 
-  - name: X11VNC | configure password
-    command: x11vnc -storepasswd {{ vnc_password }} /etc/x11vnc.pass
-    args:
-        creates: /etc/x11vnc.pass
-    become: yes
-    tags:
-      - x11vnc
+- name: "X11VNC | Enable EPEL (EL9: x11vnc ships in EPEL9, not in appstream)"
+  ansible.builtin.package:
+    name: epel-release
+    state: present
+  when: ansible_os_family == 'RedHat'
+  become: true
+  tags:
+    - x11vnc
 
-  - name: X11VNC | configure .XAuthority
-    command: "xauth generate :{{ vnc_display_no }} . trusted"
-    args:
-      chdir: ~
-    become: yes
-    environment:
-        XAUTHORITY: "{{ vnc_xauthority }}"
-    become_user: "{{ vnc_user }}"
-    when: docker_test is not defined
-    tags:
-      - x11vnc
+- name: X11VNC | install (distro-tracked; no upstream pin)
+  ansible.builtin.package:
+    name: "{{ vnc_packages_resolved }}"
+    state: present
+  retries: 3
+  delay: 10
+  register: x11vnc_install
+  until: x11vnc_install is not failed
+  become: true
+  tags:
+    - x11vnc
 
-  - name: X11VNC | template /etc/init/x11vnc.conf
-    template: src="{{ role_dir }}/templates/upstart.conf.j2" dest="/etc/init/x11vnc.conf"
-    become: yes
-    when: upstart_system == "upstart"
-    notify: restart x11vnc
-    tags:
-      - x11vnc
+- name: X11VNC | configure password (rfbauth)
+  # no_log: the password must never appear in the run log (the shipped
+  # default is a documented change-me — see defaults/main.yml). The
+  # creates guard keeps the command idempotent: the file is written once.
+  ansible.builtin.command: "x11vnc -storepasswd {{ vnc_password }} {{ vnc_rfbauth_path }}"
+  args:
+    creates: "{{ vnc_rfbauth_path }}"
+  no_log: true
+  become: true
+  tags:
+    - x11vnc
 
-  - name: X11VNC | template /etc/systemd/system/x11vnc.service
-    template: src="{{ role_dir }}/templates/systemd.conf.j2" dest="/etc/systemd/system/x11vnc.service"
-    become: yes
-    when: upstart_system == "systemd"
-    notify: restart x11vnc
-    tags:
-      - x11vnc
+- name: X11VNC | lock down the rfbauth password file
+  ansible.builtin.file:
+    path: "{{ vnc_rfbauth_path }}"
+    mode: "0600"
+  become: true
+  tags:
+    - x11vnc
+
+- name: X11VNC | configure .XAuthority
+  # Unchanged legacy semantic: register the display in vnc_user's
+  # Xauthority so `-auth guess` resolves it. Needs a reachable X server
+  # on :{{ vnc_display_no }} (a real desktop session — or the Xvfb
+  # display the molecule scaffolding stands up in converge pre_tasks).
+  ansible.builtin.command: "xauth generate :{{ vnc_display_no }} . trusted"
+  environment:
+    XAUTHORITY: "{{ vnc_xauthority }}"
+  become: true
+  become_user: "{{ vnc_user }}"
+  changed_when: false
+  when: docker_test is not defined
+  tags:
+    - x11vnc
+
+- name: X11VNC | template systemd unit
+  ansible.builtin.template:
+    src: systemd.conf.j2
+    dest: /etc/systemd/system/x11vnc.service
+    mode: "0644"
+  become: true
+  when: upstart_system == 'systemd'
+  notify: restart x11vnc
+  tags:
+    - x11vnc
+
+- name: X11VNC | template openrc unit (alpine)
+  ansible.builtin.template:
+    src: x11vnc.initd.openrc.j2
+    dest: /etc/init.d/{{ vnc_service_name }}
+    mode: "0755"
+  become: true
+  when: upstart_system == 'openrc'
+  notify: restart x11vnc
+  tags:
+    - x11vnc

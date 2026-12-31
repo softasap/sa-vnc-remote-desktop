@@ -1,0 +1,5 @@
+---
+roles:
+  - name: softasap.sa-vnc-remote-desktop
+    src: https://github.com/softasap/sa-vnc-remote-desktop.git
+    version: master

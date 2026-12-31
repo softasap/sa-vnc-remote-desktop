@@ -1,0 +1,103 @@
+# Boilerplate 4-platform matrix (sa-node shape).
+# respect historical role name with dash
+role_name_check: 1
+driver:
+  name: vagrant
+  provider:
+    # libvirt (KVM/QEMU) is the default provider. Any other vagrant-supported
+    # provider (virtualbox, parallels, vmware_desktop, ...) can be used here.
+    name: libvirt
+  # Run vagrant up with --provision.
+  # Defaults to --no-provision)
+  cachier: machine
+  # If set to false, set VAGRANT_NO_PARALLEL to '1'
+  # Defaults to true - but that can cause issues with multiple machines
+  parallel: false
+  default_box: 'cloud-image/ubuntu-24.04'
+platforms:
+  - name: ubuntu2404
+    box: cloud-image/ubuntu-24.04
+    memory: 2048
+    cpus: 2
+    interfaces:
+      - network_name: private_network
+        type: dhcp
+        auto_config: true
+  - name: debian13
+    box: debian/trixie64
+    memory: 2048
+    cpus: 2
+    interfaces:
+      - network_name: private_network
+        type: dhcp
+        auto_config: true
+  - name: rocky9
+    box: generic/rocky9
+    memory: 2048
+    cpus: 2
+    interfaces:
+      - network_name: private_network
+        type: dhcp
+        auto_config: true
+  - name: alpine319
+    box: generic/alpine319
+    memory: 2048
+    cpus: 2
+    interfaces:
+      - network_name: private_network
+        type: dhcp
+        auto_config: true
+
+
+provisioner:
+  name: ansible
+  log: true
+  scenario:
+    name: default
+  inventory:
+    host_vars:
+      ubuntu2404:
+        role_under_test: ${MOLECULE_TEST_ROLE:-role_under_test}
+        # pin the CONNECTION interpreter per platform: ansible's
+        # interpreter discovery picks the highest-version python3, which
+        # can change mid-flight once role packages install extra pythons.
+        # Discovery also can't be disabled from ansible.cfg —
+        # ansible_python_interpreter only works as an inventory var.
+        ansible_python_interpreter: /usr/bin/python3
+        # ansible injects its own ControlPersist=60s AFTER ssh_args from
+        # config, so a long verify play outlives the mux master and the
+        # next task multiplexes a stale socket (instant "Failed to connect
+        # to the host via ssh:" UNREACHABLE). host-var args are appended
+        # last on the ssh command line, so they win: keep masters alive
+        # for the whole scenario.
+        ansible_ssh_common_args: "-o ControlPersist=600s -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no"
+      debian13:
+        role_under_test: ${MOLECULE_TEST_ROLE:-role_under_test}
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_ssh_common_args: "-o ControlPersist=600s -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no"
+      rocky9:
+        role_under_test: ${MOLECULE_TEST_ROLE:-role_under_test}
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_ssh_common_args: "-o ControlPersist=600s -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no"
+      alpine319:
+        role_under_test: ${MOLECULE_TEST_ROLE:-role_under_test}
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_ssh_common_args: "-o ControlPersist=600s -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no"
+  config_options:
+    defaults:
+      allow_world_readable_tmpfiles: true
+      callback_whitelist: profile_roles,profile_tasks,timer
+      # https://github.com/ansible/ansible/issues/40208
+      # https://github.com/ansible-community/molecule/issues/249
+      # https://github.com/ansible-community/molecule/issues/2626
+      ansible_python_interpreter: /usr/bin/python3
+    ssh_connection:
+      # Pipelining avoids the -tt pty around every exec: child processes
+      # that probe stdin can block reading a pty stdin that ansible's
+      # sudo -S flow leaves buffered, wedging the task forever. With a
+      # pipe the same reads see EOF.
+      pipelining: true
+verifier:
+  name: ansible
+scenario:
+  name: default

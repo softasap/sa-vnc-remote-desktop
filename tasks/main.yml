@@ -1,3 +1,9 @@
 ---
 # tasks file for sa-vnc-remote-desktop
-  - include: tasks_x11vnc.yml
+
+  - name: Detect the init system (upstart_system fact kept for legacy compat)
+    ansible.builtin.include_tasks: tasks/use/__detect_init_system.yml
+    when: upstart_system is not defined
+
+  - name: Install and wire x11vnc
+    ansible.builtin.include_tasks: tasks_x11vnc.yml

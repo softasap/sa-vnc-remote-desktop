@@ -1,9 +1,55 @@
 ---
 # defaults file for sa-vnc-remote-desktop
-  root_dir: "{{role_path}}"
-  role_dir: "{{role_path}}"
+  root_dir: "{{ role_path }}"
+  role_dir: "{{ role_path }}"
+
+  # ------------------------------------------------------------------
+  # User-facing interface — legacy vars kept verbatim (see README).
+  # x11vnc ATTACHES to an EXISTING X display (that is the role's
+  # semantic, kept): on a real desktop box vnc_user is the logged-in
+  # user; molecule verifies against a headless Xvfb display stood up by
+  # the test scaffolding (verification payload, not role scope).
+  # ------------------------------------------------------------------
   vnc_user: root
   vnc_display_no: 0
+  # ------------------------------------------------------------------
+  # SECURITY (§2i honesty fix, boilerplate migration 2026-12-31): the
+  # shipped default password is the historic "vnc". It is kept so legacy
+  # playbooks keep converging, but the storepasswd task runs with
+  # no_log (the password never lands in a run log) and the password
+  # file is locked to 0600. ALWAYS override in real use:
+  #   vnc_password: "my-very-secure-vnc-password"
+  # ------------------------------------------------------------------
   vnc_password: vnc
-  vnc_params: "-auth guess -forever -loop -noxdamage -repeat -rfbauth /etc/x11vnc.pass -rfbport 5900 -shared"
+  # NOTE (boilerplate migration 2026-12-31): the legacy default params began
+  # with `-auth guess`. x11vnc 0.9.17 (EPEL9, lastmod 2025-04-11) broke the
+  # env fallback in the guess path — with no desktop session processes to
+  # scan, guess fails hard and the server never attaches (observed on
+  # rocky9: "-auth guess: failed for display=':0'" loop). The service unit
+  # exports DISPLAY + XAUTHORITY explicitly, which is the deterministic
+  # mechanism on every x11vnc build, so -auth guess is dropped from the
+  # default; put it back via vnc_params if you want the guess behavior.
+  vnc_params: "-forever -loop -noxdamage -repeat -rfbauth /etc/x11vnc.pass -rfbport 5900 -shared"
   vnc_xauthority: /root/.Xauthority
+
+  # ------------------------------------------------------------------
+  # Modern port additions.
+  # ------------------------------------------------------------------
+  vnc_service_name: x11vnc
+  # rfbauth password file — the -rfbauth wiring from vnc_params, made a
+  # first-class variable (the storepasswd + lockdown tasks use it).
+  vnc_rfbauth_path: /etc/x11vnc.pass
+
+  # Package names per platform family. x11vnc is DISTRO-TRACKED (§2i):
+  # no upstream pin — observed spread (2026-12-31): ubuntu 24.04
+  # universe 0.9.16-10, debian 13 0.9.17, rocky 9 EPEL9 0.9.17-1.el9,
+  # alpine 3.19 community 0.9.16-r5. xauth is pulled in explicitly
+  # because the role's .Xauthority wiring runs the xauth binary.
+  vnc_packages:
+    Debian: [x11vnc, xauth]
+    RedHat: [x11vnc, xorg-x11-xauth]
+    Suse: [x11vnc, xauth]
+  vnc_packages_alpine: [x11vnc, xauth]
+  vnc_packages_resolved: >-
+    {{ vnc_packages_alpine if ansible_os_family == 'Alpine'
+       else vnc_packages[ansible_os_family] | default(['x11vnc']) }}
