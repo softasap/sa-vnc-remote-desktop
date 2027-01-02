@@ -1,0 +1,56 @@
+---
+# Docker scenario: artifact-level proof WITHOUT the live X protocol
+# assertions (docker_test convention: role skips the .Xauthority wiring
+# and the service restart in containers — the RFB protocol GOLD lives in
+# the libvirt default scenario, where the scaffolding stands up Xvfb).
+# Asserted here: package installed with version report, rfbauth password
+# file locked to 0600, service unit templated in place.
+- name: Verify x11vnc remote desktop installation (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    vnc_rfbauth_path: /etc/x11vnc.pass
+  tasks:
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert x11vnc package present
+      ansible.builtin.assert:
+        that:
+          - "'x11vnc' in ansible_facts.packages"
+        fail_msg: "x11vnc package is not installed"
+        success_msg: "x11vnc package is installed"
+
+    - name: Verify | Report installed version (distro-tracked, no pin)
+      ansible.builtin.debug:
+        msg: >-
+          x11vnc {{ ansible_facts.packages['x11vnc'][0].version }} on
+          {{ ansible_distribution }} {{ ansible_distribution_version }}
+          ({{ ansible_os_family }}) — distro-tracked spread by design
+
+    - name: Verify | Stat the rfbauth password file
+      ansible.builtin.stat:
+        path: "{{ vnc_rfbauth_path }}"
+      register: x11vnc_pass_file
+
+    - name: Verify | Assert rfbauth password file exists and is 0600
+      ansible.builtin.assert:
+        that:
+          - x11vnc_pass_file.stat.exists
+          - x11vnc_pass_file.stat.mode == '0600'
+        fail_msg: "{{ vnc_rfbauth_path }} missing or not 0600 (mode {{ x11vnc_pass_file.stat.mode }})"
+        success_msg: "{{ vnc_rfbauth_path }} in place, locked to 0600"
+
+    - name: Verify | Stat the systemd service unit
+      ansible.builtin.stat:
+        path: /etc/systemd/system/x11vnc.service
+      register: x11vnc_unit
+
+    - name: Verify | Assert service unit in place
+      ansible.builtin.assert:
+        that:
+          - x11vnc_unit.stat.exists
+        fail_msg: "/etc/systemd/system/x11vnc.service missing"
+        success_msg: "/etc/systemd/system/x11vnc.service in place"

@@ -1,0 +1,198 @@
+---
+# GOLD acceptance (boilerplate rule 4 — EXECUTE the protocol, not just
+# presence). x11vnc is DISTRO-TRACKED (§2i: no upstream pin), so the
+# functional acceptance is a real RFB protocol round-trip instead of a
+# pinned-version comparison: the converge pre-tasks stood up Xvfb on :0,
+# x11vnc serves on 5900, and verify performs a genuine RFB handshake —
+# TCP connect, read the server's "RFB 003.00x" protocol banner, assert
+# the version string. On top: package/version report, config layout
+# (rfbauth file 0600, unit file), service liveness + enablement, process
+# args, and RESTART SURVIVAL (banner re-observed after a service restart).
+- name: Verify x11vnc remote desktop installation
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    # verify is a separate play — role defaults are NOT loaded here
+    # (sa-redis verify-var-precedence lesson), hence the literals.
+    vnc_rfbauth_path: /etc/x11vnc.pass
+    vnc_service_name: x11vnc
+    vnc_rfbport: 5900
+  tasks:
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert x11vnc package present
+      ansible.builtin.assert:
+        that:
+          - "'x11vnc' in ansible_facts.packages"
+        fail_msg: "x11vnc package is not installed"
+        success_msg: "x11vnc package is installed"
+
+    - name: Verify | Report installed version (distro-tracked, no pin)
+      ansible.builtin.debug:
+        msg: >-
+          x11vnc {{ ansible_facts.packages['x11vnc'][0].version }} on
+          {{ ansible_distribution }} {{ ansible_distribution_version }}
+          ({{ ansible_os_family }}) — distro-tracked spread
+          (ubuntu/alpine 0.9.16.x, debian/EPEL9 0.9.17) by design
+
+    - name: Verify | Stat the rfbauth password file
+      ansible.builtin.stat:
+        path: "{{ vnc_rfbauth_path }}"
+      register: x11vnc_pass_file
+
+    - name: Verify | Assert rfbauth password file exists and is 0600
+      ansible.builtin.assert:
+        that:
+          - x11vnc_pass_file.stat.exists
+          - x11vnc_pass_file.stat.mode == '0600'
+        fail_msg: "{{ vnc_rfbauth_path }} missing or not 0600 (mode {{ x11vnc_pass_file.stat.mode }})"
+        success_msg: "{{ vnc_rfbauth_path }} in place, locked to 0600"
+
+    - name: Verify | Stat the service unit
+      ansible.builtin.stat:
+        path: "{{ '/etc/systemd/system/' ~ vnc_service_name ~ '.service' if ansible_os_family != 'Alpine' else '/etc/init.d/' ~ vnc_service_name }}"
+      register: x11vnc_unit
+
+    - name: Verify | Assert service unit in place
+      ansible.builtin.assert:
+        that:
+          - x11vnc_unit.stat.exists
+        fail_msg: "service unit for {{ vnc_service_name }} missing"
+        success_msg: "service unit in place ({{ x11vnc_unit.stat.path }})"
+
+    - name: Verify | Service liveness + enablement (systemd)
+      when: ansible_service_mgr == 'systemd'
+      block:
+        - name: Verify | systemctl is-active
+          ansible.builtin.command: "systemctl is-active {{ vnc_service_name }}"
+          register: x11vnc_active
+          changed_when: false
+
+        - name: Verify | systemctl is-enabled
+          ansible.builtin.command: "systemctl is-enabled {{ vnc_service_name }}"
+          register: x11vnc_enabled
+          changed_when: false
+
+        - name: Verify | Assert service running and enabled
+          ansible.builtin.assert:
+            that:
+              - x11vnc_active.stdout | trim == 'active'
+              - x11vnc_enabled.rc == 0
+            fail_msg: "service not active/enabled (active={{ x11vnc_active.stdout | trim }}, enabled rc={{ x11vnc_enabled.rc }})"
+            success_msg: "{{ vnc_service_name }}.service enabled + running"
+
+    - name: Verify | Service liveness + enablement (OpenRC)
+      when: ansible_service_mgr == 'openrc'
+      block:
+        - name: Verify | rc-service status
+          ansible.builtin.command: "rc-service {{ vnc_service_name }} status"
+          register: x11vnc_rc_status
+          changed_when: false
+
+        - name: Verify | rc-update shows the service scheduled
+          ansible.builtin.shell: "rc-update show | grep '{{ vnc_service_name }}'"
+          register: x11vnc_rc_update
+          changed_when: false
+
+        - name: Verify | Assert OpenRC service started and scheduled
+          ansible.builtin.assert:
+            that:
+              - x11vnc_rc_status.rc == 0
+              - x11vnc_rc_update.rc == 0
+            fail_msg: "OpenRC service not started/scheduled (status rc={{ x11vnc_rc_status.rc }}, rc-update rc={{ x11vnc_rc_update.rc }})"
+            success_msg: "{{ vnc_service_name }} OpenRC service started + scheduled"
+
+    - name: Verify | x11vnc process carries the rfbauth wiring
+      # /proc scan — self-match-proof and busybox-safe (busybox pgrep -x and
+      # `ps -p` behave differently; the comm check gates to the real server
+      # process, not the supervise-daemon parent whose cmdline embeds the
+      # child args too).
+      ansible.builtin.shell: |
+        for p in /proc/[0-9]*/; do
+          read -r comm < "${p}comm" 2>/dev/null || continue
+          [ "$comm" = "x11vnc" ] || continue
+          printf '%s\n' "$(tr '\0' ' ' < "${p}cmdline" 2>/dev/null)"
+          exit 0
+        done
+        echo "no x11vnc process found" >&2
+        exit 2
+      changed_when: false
+      register: x11vnc_proc
+
+    - name: Verify | Assert process args (rfbauth + port)
+      ansible.builtin.assert:
+        that:
+          - "'-rfbauth ' ~ vnc_rfbauth_path in x11vnc_proc.stdout"
+          - "'-rfbport ' ~ vnc_rfbport | string in x11vnc_proc.stdout"
+        fail_msg: "x11vnc process args lack the rfbauth/port wiring: {{ x11vnc_proc.stdout }}"
+        success_msg: "x11vnc runs with the rfbauth + port wiring ({{ x11vnc_proc.stdout | trim }})"
+
+    # ---- GOLD: real RFB protocol handshake ------------------------------
+    - name: Verify | GOLD — RFB protocol handshake (banner read over TCP)
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - >-
+            import socket;
+            s = socket.create_connection(("127.0.0.1", {{ vnc_rfbport }}), timeout=15);
+            banner = s.recv(12);
+            s.close();
+            assert banner.startswith(b"RFB 003"), "not an RFB banner: " + repr(banner);
+            print(banner.decode("latin-1").strip())
+      register: rfb_banner
+      changed_when: false
+
+    - name: Verify | Assert a valid RFB protocol version banner
+      ansible.builtin.assert:
+        that:
+          - rfb_banner.stdout is match('^RFB 003\.[0-9]{3}$')
+        fail_msg: "server did not speak RFB: {{ rfb_banner.stdout }}"
+        success_msg: "GOLD: RFB handshake ok — server banner '{{ rfb_banner.stdout | trim }}'"
+
+    # ---- restart survival (GOLD core) -----------------------------------
+    - name: Verify | Restart the service (restart-survival proof)
+      ansible.builtin.service:
+        name: "{{ vnc_service_name }}"
+        state: restarted
+      become: true
+
+    - name: Verify | Wait for the RFB port to come back
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ vnc_rfbport }}"
+        timeout: 60
+        delay: 2
+
+    - name: Verify | RFB handshake again after the restart
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - >-
+            import socket;
+            s = socket.create_connection(("127.0.0.1", {{ vnc_rfbport }}), timeout=15);
+            banner = s.recv(12);
+            s.close();
+            assert banner.startswith(b"RFB 003"), "not an RFB banner: " + repr(banner);
+            print(banner.decode("latin-1").strip())
+      register: rfb_banner_after
+      changed_when: false
+
+    - name: Verify | Assert the banner survived the restart
+      ansible.builtin.assert:
+        that:
+          - rfb_banner_after.stdout | trim == (rfb_banner.stdout | trim)
+        fail_msg: "banner after restart ({{ rfb_banner_after.stdout }}) differs from before ({{ rfb_banner.stdout }})"
+        success_msg: "restart survival ok — banner '{{ rfb_banner_after.stdout | trim }}' re-observed after service restart"
+
+    - name: Verify | Report GOLD outcome
+      ansible.builtin.debug:
+        msg: >-
+          GOLD: x11vnc {{ ansible_facts.packages['x11vnc'][0].version }} installed
+          (distro-tracked); rfbauth file 0600; service enabled + running;
+          real RFB handshake on :{{ vnc_rfbport }} returned '{{ rfb_banner.stdout | trim }}';
+          banner re-observed after a service restart.

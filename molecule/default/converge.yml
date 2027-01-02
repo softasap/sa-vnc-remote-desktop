@@ -1,0 +1,98 @@
+---
+# RULE: no play-level become. The role must never inherit global root —
+# role tasks declare become: true individually where they need it.
+# Pre-tasks needing root carry their own become: true, which is NOT
+# inherited by include_role.
+#
+# gather_facts is off and python is bootstrapped inline: the generic/alpine319
+# box ships v3.18 repos with a stale index and molecule's own silent python
+# bootstrap can roll back (apk transactional errors), leaving no python3 for
+# the first setup gather. The raw bootstrap (apk update first) is
+# deterministic on fresh boxes; debian/rocky/docker images pass through the
+# `command -v python3` check.
+#
+# Xvfb pre-tasks: x11vnc ATTACHES to an existing X display (role semantic,
+# kept). A molecule VM is headless, so the VERIFICATION ENVIRONMENT stands
+# up an Xvfb display on :0 before the role runs — test payload, not role
+# scope. That display is what makes the GOLD RFB protocol handshake in
+# verify.yml meaningful.
+- name: Converge
+  hosts: all
+  gather_facts: false
+
+  pre_tasks:
+    - name: Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Bootstrap python3 for Ansible (fresh boxes without it)
+      ansible.builtin.raw: |
+        command -v /usr/bin/python3 >/dev/null 2>&1 && exit 0
+        if command -v apk >/dev/null 2>&1; then apk update && apk add python3; \
+        elif command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends python3; \
+        elif command -v dnf >/dev/null 2>&1; then dnf install -y python3; \
+        else echo "no known package manager for python3 bootstrap"; exit 1; fi
+      become: true
+      changed_when: false
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Pre tasks debug
+      ansible.builtin.debug:
+        msg: "Pre tasks section for {{ ansible_host }}"
+
+    - name: Set default facts
+      ansible.builtin.set_fact:
+        remote_ip_address: "{{ ansible_host }}"
+
+    # fresh generic boxes (seen on generic/rocky9) self-reboot mid-run when
+    # converge collides with first-boot background activity. rc 124 = still
+    # running after 300s: FAIL — rc 127 (no cloud-init) passes.
+    - name: Wait for cloud-init to settle on freshly created boxes
+      ansible.builtin.shell: timeout 300 cloud-init status --wait
+      changed_when: false
+      register: cloud_init_settle
+      failed_when: cloud_init_settle.rc == 124
+
+    # cloud images ship months-old apt lists — refresh before the role
+    # installs packages. cache_valid_time keeps idempotence green;
+    # retries ride out unattended-upgrades holding the dpkg lock.
+    - name: Refresh apt package lists
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 86400
+      become: true
+      retries: 5
+      delay: 30
+      register: apt_refresh
+      until: apt_refresh is not failed
+      when: ansible_pkg_mgr == 'apt'
+
+    - name: Install Xvfb (headless X display for the verification environment)
+      # x11vnc attaches to an existing display — molecule provides Xvfb.
+      # EL names it xorg-x11-server-Xvfb (appstream), deb/alpine xvfb.
+      ansible.builtin.package:
+        name: "{{ 'xorg-x11-server-Xvfb' if ansible_os_family == 'RedHat' else 'xvfb' }}"
+        state: present
+      become: true
+
+    - name: Start Xvfb on :0 if not already running
+      # guard on the display SOCKET, not on pgrep: the pgrep pattern would
+      # self-match this very shell (its cmdline contains the search text)
+      # and the launch would silently never happen.
+      ansible.builtin.shell: |
+        if [ -S /tmp/.X11-unix/X0 ]; then echo present; exit 0; fi
+        nohup /usr/bin/Xvfb :0 -screen 0 1280x1024x24 >/var/log/xvfb-verify.log 2>&1 &
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+          [ -S /tmp/.X11-unix/X0 ] && break
+          sleep 1
+        done
+        [ -S /tmp/.X11-unix/X0 ] || { echo "Xvfb failed to create the display socket"; exit 1; }
+      become: true
+      changed_when: false
+
+  tasks:
+    - name: Apply role under test
+      ansible.builtin.include_role:
+        name: "{{ role_under_test }}"

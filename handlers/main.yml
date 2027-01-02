@@ -1,7 +1,32 @@
 ---
 # handlers file for sa-vnc-remote-desktop
+# The legacy notify target (`restart x11vnc`) is kept via listen: so
+# downstream playbooks keep working; the body branches per init system
+# because the systemd path needs daemon_reload: true — a plain
+# service-module restart does NOT re-read a changed unit file everywhere
+# (observed on rocky9: the restarted process kept the pre-change
+# ExecStart).
+# docker_test convention: containers may lack systemd as PID 1 — the
+# explicit service restart is skipped there (boilerplate shape).
+- name: X11VNC | systemd restart
+  ansible.builtin.systemd:
+    name: "{{ vnc_service_name }}"
+    state: restarted
+    enabled: true
+    daemon_reload: true
+  become: true
+  when:
+    - upstart_system == 'systemd'
+    - docker_test is not defined
+  listen: restart x11vnc
 
-  - name: restart x11vnc
-    service: name=x11vnc state=restarted enabled=yes
-    become: yes
-    when: docker_test is not defined
+- name: X11VNC | openrc restart
+  ansible.builtin.service:
+    name: "{{ vnc_service_name }}"
+    state: restarted
+    enabled: true
+  become: true
+  when:
+    - upstart_system == 'openrc'
+    - docker_test is not defined
+  listen: restart x11vnc
